@@ -64,6 +64,72 @@ function extractPercentages(text: string): number[] {
   return matches.map((m) => parseFloat(m.replace('%', '').trim())).filter((n) => !isNaN(n));
 }
 
+export interface CrossClaimConflict {
+  conflicting_claim_id: string;
+  conflicting_claim_title: string;
+  description: string;
+  severity: 'high' | 'medium';
+}
+
+function extractKeywords(text: string): Set<string> {
+  const stop = new Set([
+    'the', 'and', 'for', 'with', 'that', 'this', 'from', 'into', 'are', 'was', 'were',
+    'our', 'new', 'by', 'in', 'on', 'of', 'to', 'a', 'an', 'is', 'it', 'as', 'at',
+  ]);
+  return new Set(
+    text
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .split(/\s+/)
+      .filter((w) => w.length >= 4 && !stop.has(w))
+  );
+}
+
+export function detectCrossClaimContradictions(
+  targetClaim: ClaimRecord,
+  otherClaims: ClaimRecord[]
+): CrossClaimConflict[] {
+  const conflicts: CrossClaimConflict[] = [];
+  const targetKeywords = extractKeywords(targetClaim.statement);
+  const targetPcts = extractPercentages(targetClaim.statement);
+  const targetHasNegation = NEGATION_SIGNALS.some((sig) => targetClaim.statement.toLowerCase().includes(sig));
+
+  for (const other of otherClaims) {
+    if (other.id === targetClaim.id) continue;
+    const otherKeywords = extractKeywords(other.statement);
+    const overlap = [...targetKeywords].filter((k) => otherKeywords.has(k));
+    if (overlap.length < 2) continue;
+
+    const otherPcts = extractPercentages(other.statement);
+    const otherHasNegation = NEGATION_SIGNALS.some((sig) => other.statement.toLowerCase().includes(sig));
+
+    if (targetHasNegation !== otherHasNegation) {
+      conflicts.push({
+        conflicting_claim_id: other.id,
+        conflicting_claim_title: other.title,
+        description: `[Cross-Claim] Conflicts with "${other.title}" (${other.id.slice(0, 8)}): opposing polarity on shared concepts (${overlap.slice(0, 4).join(', ')}).`,
+        severity: 'high',
+      });
+      continue;
+    }
+
+    for (const tp of targetPcts) {
+      for (const op of otherPcts) {
+        if (Math.abs(tp - op) >= 10) {
+          conflicts.push({
+            conflicting_claim_id: other.id,
+            conflicting_claim_title: other.title,
+            description: `[Cross-Claim] Quantitative conflict with "${other.title}" (${other.id.slice(0, 8)}): ${tp}% vs ${op}% on shared concepts (${overlap.slice(0, 4).join(', ')}).`,
+            severity: Math.abs(tp - op) >= 15 ? 'high' : 'medium',
+          });
+        }
+      }
+    }
+  }
+
+  return conflicts;
+}
+
 export function analyzeClaimEpistemically(
   claim: ClaimRecord,
   allEvidence: EvidenceRecord[]

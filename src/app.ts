@@ -2,7 +2,12 @@ import express from 'express';
 import cors from 'cors';
 import { v4 as uuidv4 } from 'uuid';
 import type Database from 'better-sqlite3';
-import { analyzeClaimEpistemically, type ClaimRecord, type EvidenceRecord } from './epistemicEngine.js';
+import {
+  analyzeClaimEpistemically,
+  detectCrossClaimContradictions,
+  type ClaimRecord,
+  type EvidenceRecord,
+} from './epistemicEngine.js';
 
 export function createApp(db: Database.Database) {
   const app = express();
@@ -213,7 +218,9 @@ export function createApp(db: Database.Database) {
     if (!claim) return res.status(404).json({ error: 'Claim not found.' });
 
     const evidence = db.prepare('SELECT * FROM evidence WHERE claim_id = ?').all(req.params.id) as EvidenceRecord[];
+    const otherClaims = db.prepare('SELECT * FROM claims WHERE id != ?').all(req.params.id) as ClaimRecord[];
     const result = analyzeClaimEpistemically(claim, evidence);
+    const crossConflicts = detectCrossClaimContradictions(claim, otherClaims);
     const now = new Date().toISOString();
 
     // Clear previous unresolved AI-detected contradictions for this claim before inserting fresh ones
@@ -226,6 +233,15 @@ export function createApp(db: Database.Database) {
       ).run(uuidv4(), req.params.id, c.evidence_a_id, c.evidence_b_id, c.description, c.severity, now);
     }
 
+    for (const cc of crossConflicts) {
+      db.prepare(
+        `INSERT INTO contradictions (id, claim_id, evidence_a_id, evidence_b_id, description, severity, resolved, created_at)
+         VALUES (?, ?, NULL, NULL, ?, ?, 0, ?)`
+      ).run(uuidv4(), req.params.id, cc.description, cc.severity, now);
+    }
+
+    const finalStatus = crossConflicts.length > 0 ? 'disputed' : result.suggested_status;
+
     db.prepare(
       `UPDATE claims
        SET ai_verdict = ?, ai_confidence = ?, ai_rationale = ?, ai_limitations = ?, status = ?, updated_at = ?
@@ -235,7 +251,7 @@ export function createApp(db: Database.Database) {
       result.confidence,
       result.rationale,
       JSON.stringify(result.limitations),
-      result.suggested_status,
+      finalStatus,
       now,
       req.params.id
     );
@@ -245,12 +261,12 @@ export function createApp(db: Database.Database) {
       'ai_engine',
       'ai_analysis_run',
       claim.status,
-      result.suggested_status,
-      `AI Verdict: ${result.verdict} (confidence: ${(result.confidence * 100).toFixed(0)}%). Contradictions: ${result.contradictions.length}.`
+      finalStatus,
+      `AI Verdict: ${result.verdict} (confidence: ${(result.confidence * 100).toFixed(0)}%). Contradictions: ${result.contradictions.length + crossConflicts.length} (${crossConflicts.length} cross-claim).`
     );
 
     const updatedClaim = db.prepare('SELECT * FROM claims WHERE id = ?').get(req.params.id);
-    res.json({ claim: updatedClaim, analysis: result });
+    res.json({ claim: updatedClaim, analysis: result, cross_claim_conflicts: crossConflicts });
   });
 
   app.post('/api/claims/:id/override', (req, res) => {

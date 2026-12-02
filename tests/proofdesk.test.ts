@@ -187,4 +187,20 @@ describe('ProofDesk Epistemic & API Suite', () => {
     const detail = await request(app, 'GET', `/api/claims/${claimId}`);
     expect(detail.data.audit_log.some((a: any) => a.action === 'human_override')).toBe(true);
   });
+
+  it('CROSS-CLAIM: detects quantitative and polarity conflicts across separate claims', async () => {
+    const c1 = await request(app, 'POST', '/api/claims', {
+      title: 'Algorithm A 30% Gain',
+      statement: 'Our new algorithm improves model accuracy by 30% on ImageNet.',
+    });
+    const c2 = await request(app, 'POST', '/api/claims', {
+      title: 'Algorithm A 4% Gain',
+      statement: 'Our new algorithm improves model accuracy by 4% on ImageNet.',
+    });
+
+    const analyzeRes = await request(app, 'POST', `/api/claims/${c1.data.id}/analyze`);
+    expect(analyzeRes.status).toBe(200);
+    expect(analyzeRes.data.cross_claim_conflicts.length).toBeGreaterThan(0);
+    expect(analyzeRes.data.claim.status).toBe('disputed');
+  });
 });
